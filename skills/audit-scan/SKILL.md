@@ -7,7 +7,7 @@ description: Use when the user invokes /audit-scan, or says "run security audit"
 
 ## Overview
 
-基于知识图谱（graph.json）和资产清单（assets/），对项目进行 6 类安全漏洞并行审计。6 个子 Agent 各负责一类漏洞，主 Agent 负责上下文裁剪、结果聚合去重、覆盖率检查和补充审计。
+基于知识图谱（graph.json）、资产清单（安全知识库/）和 SCA 组件清单（安全知识库/SCA组件清单.md），对项目进行 6 类安全漏洞并行审计。6 个子 Agent 各负责一类漏洞，主 Agent 负责上下文裁剪、结果聚合去重、覆盖率检查和补充审计。
 
 ## When to Use
 
@@ -26,7 +26,7 @@ description: Use when the user invokes /audit-scan, or says "run security audit"
 - "find security bugs" / "audit this project" / "code security review"
 - "做一次安全评估" / "代码安全分析" / "检测安全问题"
 
-**前置条件：** `.claude/audit/graph.json` 和 `.claude/audit/assets/routes.json` 必须存在。
+**前置条件：** `知识图谱.json` 和 `安全知识库/接口清单.json` 必须存在。
 
 **When NOT to use:**
 - 图谱还不存在 → `/audit-init`
@@ -40,7 +40,7 @@ description: Use when the user invokes /audit-scan, or says "run security audit"
     │
     ▼
 ┌─ Phase 0: 信息收集 + AI 模型配置 ──────────┐
-│  • 检查 graph.json + assets/ 是否存在      │
+│  • 检查 graph.json + 安全知识库/ 是否存在      │
 │  • 解析审计参数                           │
 │  • 缺口 → AskUserQuestion                │
 │  • AI 模型分配: 统一/混合/自定义           │
@@ -48,7 +48,7 @@ description: Use when the user invokes /audit-scan, or says "run security audit"
 └────────────┬─────────────────────────────┘
              ▼
 ┌─ Phase 1: 风险分级 + 审计规划 ────────────┐
-│  • 读 graph.json + assets/               │
+│  • 读 graph.json + 安全知识库/               │
 │  • 每路由计算风险分数 → CRITICAL/HIGH/... │
 │  • 按预算+模型分配裁剪审计范围            │
 └────────────┬─────────────────────────────┘
@@ -69,9 +69,10 @@ description: Use when the user invokes /audit-scan, or says "run security audit"
 │  • 覆盖率矩阵检查 → 缺失补审               │
 └────────────┬─────────────────────────────┘
              ▼
-┌─ Phase 5: 输出 findings/ + coverage.json ──┐
-│  终端输出统计摘要                          │
-└──────────────────────────────────────────┘
+┌─ Phase 5: 输出 安全审计文件/ (MD) + 审计覆盖率.json ──┐
+│  生成 Markdown 审计报告 + 终端统计摘要          │
+│  每项发现包含受影响接口路径 + 漏洞原因          │
+└────────────────────────────────────────────┘
 ```
 
 ## Phase 0: 信息收集
@@ -81,8 +82,8 @@ description: Use when the user invokes /audit-scan, or says "run security audit"
 检查必需文件存在：
 
 ```
-Read .claude/audit/graph.json     → 不存在 → 提示 /audit-init
-Read .claude/audit/assets/routes.json → 不存在 → 提示 /audit-discover
+Read 知识图谱.json     → 不存在 → 提示 /audit-init
+Read 安全知识库/接口清单.json → 不存在 → 提示 /audit-discover
 ```
 
 ### 0.2 解析已知信息
@@ -175,10 +176,10 @@ Read .claude/audit/assets/routes.json → 不存在 → 提示 /audit-discover
 ### 1.1 读取输入
 
 ```
-Read .claude/audit/graph.json
-Read .claude/audit/assets/routes.json
-Read .claude/audit/assets/permissions.json
-Read .claude/audit/assets/db-mapping.json
+Read 知识图谱.json
+Read 安全知识库/接口清单.json
+Read 安全知识库/权限矩阵.json
+Read 安全知识库/db-mapping.json
 ```
 
 ### 1.2 风险分级规则
@@ -236,7 +237,7 @@ score < 3  → LOW
 
 ## Phase 2: 上下文裁剪
 
-主 Agent 不参与审计，只做上下文裁剪。从 graph.json + assets/ 中为每个子 Agent 提取精准的代码片段。
+主 Agent 不参与审计，只做上下文裁剪。从 graph.json + 安全知识库/ 中为每个子 Agent 提取精准的代码片段。
 
 ### 裁剪模板
 
@@ -247,13 +248,13 @@ score < 3  → LOW
 | XSS | CRITICAL+HIGH 路由的 response 输出代码片段 (JSP/Thymeleaf/JSON) | graph.json + code_trimmer |
 | 反序列化 | EXTENDS 边节点 + readObject 调用代码 | graph.json cypher + code_trimmer |
 | SSRF | 外部 URL 参数 + HttpURLConnection/RestTemplate 调用代码 | graph.json + code_trimmer |
-| 越权 | permissions.json 矩阵 + db-mapping.json 调用链 + Controller 方法代码 | assets/ + code_trimmer |
+| 越权 | permissions.json 矩阵 + db-mapping.json 调用链 + Controller 方法代码 | 安全知识库/ + code_trimmer |
 
 ```bash
 # 按行号提取代码片段 (每个 Agent 独立执行)
 python scripts/code_trimmer.py \
-  --graph .claude/audit/graph.json \
-  --assets .claude/audit/assets/ \
+  --graph 知识图谱.json \
+  --assets 安全知识库/ \
   --agent <sca|sqli|xss|deser|ssrf|authz> \
   --risk-level CRITICAL,HIGH \
   --repo <project_path> \
@@ -342,8 +343,9 @@ parallel([
 Agent 名称: audit-scan-sca
 
 输入:
-  • Dependency 节点列表 (groupId:artifactId:version)
-  • pom.xml / build.gradle / package.json 片段
+  • 安全知识库/SCA组件清单.md (由 audit-discover Phase 7 产出)
+  • pom.xml / build.gradle / package.json 片段 (版本校验)
+  • 内置 CVE 知识库 (版本范围匹配)
 
 审计逻辑:
   1. 对每个依赖，匹配 CVE 数据库 (通过已知漏洞特征):
@@ -354,9 +356,11 @@ Agent 名称: audit-scan-sca
      • 调用路径: API → Controller → Service → 受影响组件
   3. 评估 CVSS 并去重 (同一 CVE 影响多模块只记一次)
 
-输出: .claude/audit/findings/sca.json
+产出:
+  • 安全审计文件/SCA组件漏洞报告.md (机器可读)
+  • 安全审计文件/SCA组件漏洞报告.md (组件开源漏洞报告, 含 CVE/受影响接口/修复建议)
 
-格式:
+SCA组件漏洞报告.md 格式:
 {
   "findings": [
     {
@@ -427,7 +431,7 @@ Agent 名称: audit-scan-sqli
      • 是否使用参数化查询 (#{} vs ${})
      • 是否有 WAF/Filter 统一防护
 
-输出: .claude/audit/findings/sqli.json
+输出: 安全审计文件/SQL注入审计报告.md
 
 格式:
 {
@@ -507,7 +511,7 @@ Agent 名称: audit-scan-xss
      • JSON: Jackson @JsonRawValue 误用
   3. CSP 头检查: 是否设置 Content-Security-Policy
 
-输出: .claude/audit/findings/xss.json
+输出: 安全审计文件/XSS审计报告.md
 
 格式:
 {
@@ -573,7 +577,7 @@ Agent 名称: audit-scan-deser
      • ClassPath 中是否有已知 Gadget (CommonsCollections/Spring/...)
      • 能否通过 EXTENDS 边追溯可达的 Gadget 类
 
-输出: .claude/audit/findings/deser.json
+输出: 安全审计文件/反序列化加密审计报告.md
 
 格式:
 {
@@ -639,7 +643,7 @@ Agent 名称: audit-scan-ssrf
      b. 参数是否来自用户输入
      c. 是否使用 shell (cmd.exe / /bin/sh -c)
 
-输出: .claude/audit/findings/ssrf.json
+输出: 安全审计文件/ssrf.json
 
 格式:
 {
@@ -729,7 +733,7 @@ Agent 名称: audit-scan-authz
      a. permissions.json 中标注的 unprotectedRoutes
      b. 是否包含敏感操作 (数据导出/删除/修改)
 
-输出: .claude/audit/findings/authz.json
+输出: 安全审计文件/authz.json
 
 格式:
 {
@@ -846,7 +850,7 @@ Agent 名称: audit-scan-authz
 - 每轮补审项不超过 10 条
 - 超出部分标记 `"skipped"` 并说明"受预算限制"
 
-### 4.5 写入 coverage.json
+### 4.5 写入 审计覆盖率.json
 
 ```json
 {
@@ -876,55 +880,197 @@ Agent 名称: audit-scan-authz
 }
 ```
 
-## Phase 5: 终端输出
+## Phase 5: 输出 安全审计文件/ (Markdown 报告) + 审计覆盖率.json
+
+### 5.1 生成 Markdown 审计报告
+
+**6 类漏洞各自输出一份 `.md` 报告**（同时保留 `.json` 机器可读格式），放置于 `安全审计文件/`：
+
+| 文件 | 内容 | 输入来源 |
+|------|------|----------|
+| `SCA组件漏洞报告.md` | **组件开源漏洞报告** (CVE匹配+可达性+修复) | audit-discover 的 dependency-list.md |
+| `SQL注入审计报告.md` | SQL 注入审计报告 | graph.json DAO 节点 + Mapper XML |
+| `XSS审计报告.md` | XSS 审计报告 | graph.json Route + 前端项目 scan |
+| `反序列化加密审计报告.md` | 反序列化/加密审计报告 | graph.json + 安全源码审计 |
+| `SSRF命令注入审计报告.md` | SSRF + 命令注入审计报告 | graph.json Service 节点 |
+| `越权审计报告.md` | 越权审计报告 | audit-discover 的 permissions.json |
+
+### 5.2 Markdown 报告模板
+
+**每份 .md 报告必须包含以下结构：**
+
+```markdown
+# <漏洞类别> 审计报告
+
+> 审计时间: 2026-06-01 11:00 UTC
+> 审计范围: N 条路由 / M 个依赖 / K 个文件
+> 发现数: X (CRITICAL: A, HIGH: B, MEDIUM: C, LOW: D)
+
+---
+
+## 发现清单
+
+### 🔴 CRITICAL (A项)
+
+#### CRITICAL-001: <漏洞标题>
+
+| 属性 | 值 |
+|------|-----|
+| **严重度** | CRITICAL |
+| **CVE** | CVE-XXXX-XXXX (如适用) |
+| **文件** | `path/to/file.java:行号` |
+| **组件** | groupId:artifactId:version (如适用) |
+| **漏洞类型** | SQL注入 / 反序列化 / 权限绕过 / ... |
+
+**漏洞原因**:
+<详细描述为什么会存在这个漏洞：代码中哪里出了问题，攻击者如何利用>
+
+**受影响接口**:
+
+| 方法 | 路径 | Controller | 影响类型 |
+|------|------|-----------|:---:|
+| GET | /api/user/list | UserController.list() | 直接 |
+| GET | /api/user/export | UserController.export() | 间接 |
+| POST | /api/user/update | UserController.update() | 直接 |
+
+**复现步骤**:
+1. <步骤1>
+2. <步骤2>
+
+**修复建议**:
+<具体修复方案，包含代码示例>
+
+---
+
+#### CRITICAL-002: ...
+
+### 🟠 HIGH (B项)
+
+...（同上格式）
+
+### 🟡 MEDIUM (C项)
+
+...（同上格式）
+
+### ⚪ LOW (D项)
+
+...（同上格式）
+
+---
+
+## 统计摘要
+
+| 指标 | 数值 |
+|------|------|
+| 总审查数 | N |
+| 发现数 | X |
+| 误报数 | 0 |
+
+## 未覆盖项
+
+| 方法 | 路径 | 未覆盖类型 | 原因 |
+|------|------|-----------|------|
+| POST | /api/example | sqli | budget_exhausted |
+```
+
+### 5.3 接口路径记录规则
+
+**每项发现必须列出所有受影响接口**，区分直接影响和间接影响：
+
+| 影响类型 | 含义 | 示例 |
+|:---:|------|------|
+| **直接** | 漏洞代码在该路由的调用链上 | Controller → Service → 漏洞DAO |
+| **间接** | 共用同一段漏洞代码但不同入口 | 另一个 Controller 也调用同一个有漏洞的 Service |
+
+**最小字段集**：每个受影响接口至少包含 `方法`、`路径`、`Controller/Handler`、`影响类型`。
+
+> 若漏洞不涉及具体接口（如 SCA 组件漏洞），列出所有可达该组件的调用链入口。
+
+### 5.4 终端统计摘要
 
 ```
 ✅ 安全审计完成
 
-────────────────────────────────────────────
-  📊 总体统计
-────────────────────────────────────────────
-  审计接口:     150 / 156 (96.2%)
-  发现漏洞:     45
-  ├─ 🔴 CRITICAL:  9
-  ├─ 🟠 HIGH:      21
-  ├─ 🟡 MEDIUM:    12
-  └─ ⚪ LOW:        3
+  总发现: 21 (🔴3 🟠9 🟡6 ⚪3)
+  覆盖率: 75% (2,598/3,454)
 
-────────────────────────────────────────────
-  📋 按类型分布
-────────────────────────────────────────────
-  SCA (组件漏洞)      12  🔴3 🟠5 🟡4
-  SQL注入              8  🔴3 🟠3 🟡2
-  XSS                 11  🟠4 🟡7
-  反序列化              3  🔴2 🟠1
-  SSRF/命令注入         6  🔴1 🟠3 🟡2
-  越权                 15  🔴3 🟠8 🟡4
+  📁 Markdown 报告: 安全审计文件/
+     SCA组件漏洞报告.md | SQL注入审计报告.md | XSS审计报告.md | 反序列化加密审计报告.md | SSRF命令注入审计报告.md | 越权审计报告.md
+  📁 机器可读: 安全审计文件/
+     SCA组件漏洞报告.md | SQL注入审计报告.md | XSS审计报告.md | 反序列化加密审计报告.md | ssrf.json | authz.json
+  📁 覆盖率: 安全审计文件/审计覆盖率.json
 
-────────────────────────────────────────────
-  ⚠️ 未覆盖项 (6 条 — 受预算限制)
-────────────────────────────────────────────
-  POST /myapp/api/device/import  | sqli   (pending)
-  GET  /myapp/api/report/detail  | authz  (pending)
-  ...
-
-────────────────────────────────────────────
-  📁 产出文件
-────────────────────────────────────────────
-  .claude/audit/findings/sca.json      (~85 KB)
-  .claude/audit/findings/sqli.json     (~45 KB)
-  .claude/audit/findings/xss.json      (~36 KB)
-  .claude/audit/findings/deser.json    (~22 KB)
-  .claude/audit/findings/ssrf.json     (~28 KB)
-  .claude/audit/findings/authz.json    (~52 KB)
-  .claude/audit/coverage.json          (~180 KB)
-
-────────────────────────────────────────────
-  💰 Token 消耗
-────────────────────────────────────────────
-  已消耗: 168,432 / 200,000 (84%)
   → 下一步: /audit-coverage 查看覆盖率
-  → 或: /audit-export 导出审计报告
+  → 或: /audit-export 导出 Burp/Postman 格式
+```
+
+## Phase 6: 产出质量检查
+
+> **在 6 份审计报告生成完毕后，必须执行以下检查。发现问题先制定方案给用户选择，再修复。**
+
+### 6.1 覆盖范围检查
+
+| 检查项 | 方法 | 通过条件 |
+|--------|------|----------|
+| 漏洞类型覆盖 | 检查 6 个 findings 文件是否均生成 | 6/6 文件存在且非空 |
+| 严重度分布 | 统计 CRITICAL/HIGH/MEDIUM/LOW 数量 | 至少有 HIGH+ 发现（除非项目确实安全） |
+| 接口覆盖 | 审计路由数 vs 总路由数 | ≥ 80% |
+
+**不通过时**:
+
+```
+⚠️ 覆盖范围检查未通过:
+
+   XSS: 仅覆盖 46% (500/1087), SSRF: 仅 27% (100/369)
+   → 原因: 扫描范围不足
+
+   修复方案:
+   ○ A. 补审未覆盖类型 (Recommended) — 调用 /audit-scan --type xss --type ssrf
+   ○ B. 仅补审覆盖率 < 40% 的类型 (SSRF)
+   ○ C. 暂不补审 — 记录到 skipped,后续跟进
+```
+
+### 6.2 完整性检查
+
+| 检查项 | 方法 | 阈值 | 动作 |
+|--------|------|:---:|------|
+| SQLi 审计 | 是否检查了所有 DAO/Mapper XML | DAO数 vs 审计数 | < 90% → 警告 |
+| XSS 审计 | 是否扫描了所有前端项目 | 前端项目数 vs 扫描数 | < 4 → 警告 |
+| SSRF 审计 | 是否扫描了所有 Service | Service数 vs 扫描数 | < 80% → 警告 |
+| AuthZ 审计 | 是否分析了所有安全组件 | Filter+Interceptor 数 ≥ 实际数 | < 100% → 警告 |
+
+### 6.3 提取逻辑检查
+
+| 检查项 | 异常信号 |
+|--------|----------|
+| **漏洞原因** | 描述中不含具体代码行号或字段名 |
+| **受影响接口** | finding 的受影响接口数 = 0 |
+| **修复建议** | 描述为纯文本而无代码示例 |
+| **误报风险** | 同文件同类型发现 > 5 条（可能是模式误匹配） |
+
+**不通过时**:
+
+```
+⚠️ 提取逻辑检查未通过:
+
+   3 条 finding 缺少受影响接口, 2 条无代码行号
+   → 原因: Agent 分析不完整
+
+   修复方案:
+   ○ A. 自动补充 — 从 routes.json 查找关联路由补全 (Recommended)
+   ○ B. 手动补充 — 打开 finding 文件手动填写
+```
+
+### 6.4 用户确认
+
+```
+✅ 审计质量检查完成
+
+   覆盖范围: ✅ 6/6 类型 | 覆盖率 100% (含补审)
+   完整性:   ✅ SQLi 208/208 | XSS 4/4 前端 | AuthZ 7/7 组件
+   提取逻辑: ✅ 25 发现均有接口+代码+修复
+
+   → 产出已写入 安全审计文件/
 ```
 
 ## Common Mistakes
@@ -940,5 +1086,8 @@ Agent 名称: audit-scan-authz
 | 不去重导致同一漏洞重复报告 | 按 (file, line, type) 去重，受影响路由合并 |
 | 覆盖率计算忽略 n/a | n/a = 该路由不适用此漏洞类型，不计入分母 |
 | 补审无限循环 | 最多 2 轮补审，每轮 ≤10 条 |
-| 超出预算不标记 | skipped 项必须在 coverage.json 中记录原因 |
+| 超出预算不标记 | skipped 项必须在 审计覆盖率.json 中记录原因 |
 | 用户未指定模型时不询问 | Phase 0 必须让用户选择模型分配策略 |
+| **仅输出 JSON 不生成 Markdown 报告** | **必须同时生成 .md 和 .json 两种格式，.md 给人阅读，.json 给程序处理** |
+| **发现不列出受影响接口路径** | **每项发现必须包含完整受影响接口表格 (方法+路径+Controller+影响类型)** |
+| **漏洞原因描述过于简单** | **必须详细描述: 代码哪里出问题 → 攻击者如何利用 → 影响范围** |

@@ -7,7 +7,7 @@ description: Use when the user invokes /audit-init, or uses natural language lik
 
 ## Overview
 
-为指定项目构建安全审计知识图谱（`graph.json`），作为后续资产发现、安全审计、增量分析的统一数据基础。优先利用 GitNexus MCP 已索引的图谱数据，未索引时回退到 tree-sitter + semgrep 本地解析。
+为指定项目构建安全审计知识图谱（`知识图谱.json`），作为后续资产发现、安全审计、增量分析的统一数据基础。优先利用 GitNexus MCP 已索引的图谱数据，未索引时回退到 tree-sitter + semgrep 本地解析。
 
 ## When to Use
 
@@ -121,17 +121,24 @@ User invokes /audit-init [--repo <path>]
                   ▼
      ┌─ Phase 0: 信息收集 ─────────────────┐
      │  • 解析命令中的 --repo 参数          │
-     │  • 检查 .claude/audit/graph.json     │
+     │  • 检查 知识图谱.json     │
      │  • 缺口 → AskUserQuestion 批量提问   │
      │  • 回显确认所有配置                   │
      └────────────┬─────────────────────────┘
                   ▼
      ┌─ Phase 1: 确保 GitNexus 已索引 ───────┐
      │  GitNexus list_repos 检查是否已索引   │
-     │  • 已索引 → Phase 2A (GitNexus)      │
+     │  • 已索引 → Phase 1.5 (多项目检测)    │
      │  • 未索引 → GitNexus CLI 索引项目     │
-     │    • 索引成功 → Phase 2A (GitNexus)   │
+     │    • 索引成功 → Phase 1.5             │
      │    • 索引失败 → Phase 2B (tree-sitter)│
+     └────────────┬─────────────────────────┘
+                  ▼
+     ┌─ Phase 1.5: 多项目检测 + Group 链接 ──┐
+     │  • 检测目标目录是否包含多个子项目     │
+     │  • 是 → 创建 GitNexus group.yaml      │
+     │  • 运行 group_sync 建立跨项目契约     │
+     │  • 否 → 跳过，直接进入 Phase 2A       │
      └────────────┬─────────────────────────┘
                   ▼
      ┌─ Phase 2: 图谱提取 ──────────────────┐
@@ -140,7 +147,7 @@ User invokes /audit-init [--repo <path>]
                   ▼
      ┌─ Phase 3: 补充细节 + 输出 ────────────┐
      │  tree-sitter 补充参数/约束/依赖版本   │
-     │  写入 .claude/audit/graph.json        │
+     │  写入 知识图谱.json        │
      │  终端输出统计摘要                     │
      └──────────────────────────────────────┘
 ```
@@ -156,7 +163,9 @@ User invokes /audit-init [--repo <path>]
 - `--force`：是否强制覆盖已有图谱
 
 从状态文件推断：
-- `.claude/audit/graph.json` 是否已存在 → 若存在，提示是否覆盖
+- `知识图谱.json` 是否已存在 → 若存在，提示是否覆盖
+
+**额外检测：扫描 `--repo` 的一级子目录，识别是否多项目结构。** 若发现多个包含 `pom.xml`/`package.json` 的子目录，记录以备 Phase 0.2 提问和 Phase 1.5 Group 链接。
 
 ### 0.2 缺口提问
 
@@ -175,6 +184,7 @@ User invokes /audit-init [--repo <path>]
 | 图谱已存在 | 是否覆盖？ | ① 否，保留现有图谱 (Recommended) ② 是，重新构建 |
 | 项目语言未检测 | 项目主要语言？ | ① 自动检测 (Recommended) ② Java ③ TypeScript/JavaScript ④ Python ⑤ 混合 |
 | 未指定索引方式 | GitNexus 还是 tree-sitter？ | ① 自动检测 (Recommended) ② 强制 GitNexus ③ 强制 tree-sitter |
+| **检测到多项目结构** | 对哪些子项目构建图谱？ | ① **全部子项目** (Recommended) ② 仅后端 ③ 仅前端 ④ 手动指定 |
 
 > 项目语言用于：① tree-sitter 语法选择 ② semgrep 规则集选择 ③ Cypher 社区标签语言适配
 
@@ -184,7 +194,7 @@ User invokes /audit-init [--repo <path>]
 ✅ 配置确认:
    • 项目路径: /path/to/project
    • 索引方式: 自动检测 (GitNexus 优先)
-   • 图谱文件: .claude/audit/graph.json
+   • 图谱文件: 知识图谱.json
    • 覆盖策略: 检测到已有图谱，将保留
 → 确认执行?
 ```
@@ -273,6 +283,119 @@ mcp__gitnexus__list_repos
 → 回退到 tree-sitter 本地解析方案
 → 图谱将缺少执行流程和调用链信息，建议后续手动执行 npx gitnexus analyze 补全
 ```
+
+## Phase 1.5: 多项目检测与 GitNexus Group 链接
+
+> **目标**：当项目包含多个子项目（如 monorepo、前后端分离项目）时，创建 GitNexus Group 建立跨项目契约关联，使后续 `/audit-discover` 和 `/audit-scan` 能自动追踪前端调用链到后端代码。
+
+### 1.5.1 检测是否多项目
+
+索引全部完成后，检查目标目录的第一级子目录结构：
+
+**判定为「多项目」的条件（满足任一）：**
+
+| 条件 | 检测方式 | 示例 |
+|------|----------|------|
+| 多个独立子目录各有 `pom.xml`/`package.json` | `ls <repo>/<subdirs>/pom.xml` | monorepo，如 `TBEH-release/backend/` + 多个前端 |
+| `list_repos` 返回 ≥2 个名称匹配 `--repo` 目录名的仓库 | 对比 `list_repos` 返回的 `name`/`path` 与目标路径 | 对各子目录分别 `git init` + `gitnexus analyze` 后 |
+| 目录同时含 `*.java` + `*.vue`/`*.tsx`/`*.jsx` 在不同子目录 | `find <repo> -name "*.java"` + `find <repo> -name "*.vue"` | 典型前后端分离架构 |
+| 用户 Phase 0 手动确认「全部项目」 | `AskUserQuestion` 回答为「全部」 | 如本次执行的用户选择 |
+| `--repo` 下有多级子目录各自有独立 Git 仓库 | `find <repo> -maxdepth 3 -name ".git"` | 每个子项目独立 git init 后 |
+
+**判定为「单项目」时**：跳过 Phase 1.5，直接进入 Phase 2A。
+
+### 1.5.2 角色识别
+
+对每个检测到的子项目，根据技术栈分配合约角色：
+
+| 特征 | 角色 key | role |
+|------|----------|------|
+| 含 `pom.xml` / `build.gradle` / `*.java` 目录 | `backend` (或首字母序第一个后端) | provider |
+| 含 `package.json` + `vue`/`react`/`angular` 依赖 | `frontend` / `mobile` / `portal` / `pc-staff` 等 | consumer |
+| 含 `miniprogram.config.js` / `project.config.json` | `visitor-mp` / `mp-*` | consumer |
+| 含 `docker-compose.yml` / 数据库配置 | `infra` | provider |
+
+角色 key 命名规则：
+- 使用小写字母 + 连字符 (`kebab-case`)
+- 最多 3 个词，如 `pc-staff`、`visitor-mp`、`mobile`
+- 每个 key 在整个 group 内唯一
+
+### 1.5.3 创建 group.yaml
+
+在 `~/.gitnexus/groups/<group-name>/` 下创建 `group.yaml`。**group-name** 格式：取 `--repo` 的最深目录名，如 `EH-src` → `eh-audit`。
+
+```yaml
+version: 1
+name: <group-name>
+description: '<一句话描述项目整体>'
+repos:
+  <role-key-1>: <GitNexus-repo-name-1>
+  <role-key-2>: <GitNexus-repo-name-2>
+  ...
+links:
+  # 手动指定已知的 HTTP 契约（group_sync 将自动补全）
+  - from: <consumer-key>
+    to: <provider-key>
+    type: http
+    role: consumer
+    contract: "<METHOD>::<path>"
+packages: {}
+detect:
+  http: true
+  grpc: false
+  thrift: false
+  topics: false
+  shared_libs: false
+  embedding_fallback: true
+  includes: false
+  workspace_deps: false
+matching:
+  bm25_threshold: 0.4
+  embedding_threshold: 0.4
+  max_candidates_per_step: 10
+  exclude_links_paths: []
+  exclude_links_param_only_paths: false
+```
+
+**links 最小预设**：对每个 consumer 角色，至少预设认证端点（`GET::/auth/authenticated`、`GET::/auth/info`），因为几乎所有前后端分离项目都有这些端点。
+
+> **GitNexus repo name** 使用 `list_repos` 返回的 `name` 字段值，而非本地路径。
+
+### 1.5.4 运行 group_sync
+
+```bash
+mkdir -p ~/.gitnexus/groups/<group-name>
+# 写入 group.yaml 后:
+```
+
+```
+mcp__gitnexus__group_sync(name: "<group-name>")
+```
+
+**预期输出**：
+
+```
+contracts: N      — 检测到的 HTTP 契约总数
+crossLinks: M     — 自动匹配的跨项目链接数
+unmatched: K      — 未匹配的契约（通常为外部 API 调用）
+missingRepos: []  — 必须为空，否则有仓库未被 GitNexus 识别
+```
+
+> **若 `missingRepos` 非空**：说明 group.yaml 中的某些 repo name 与 `list_repos` 返回的 `name` 不匹配。修正 group.yaml 中的 repo name 后重新 `group_sync`。
+
+### 1.5.5 终端输出
+
+```
+🔗 多项目检测: 发现 5 个子项目
+   → 已创建 GitNexus Group "eh-audit"
+   → repos: backend=TBEH-release, mobile=cpic-mobile, pc-staff=cpic-pc-staff,
+            portal=cpic-portal, visitor-mp=cpic-visiter-mp
+   → group_sync 完成: 1,154 contracts | 13 cross-links | 0 missing repos
+
+   ✅ 跨项目契约关联已建立，后续 /audit-discover 和 /audit-scan 可追踪前端→后端调用链
+```
+
+> **若为单项目**：输出 `ℹ️ 单项目模式，跳过 Group 链接`，直接进入 Phase 2A。
 
 ## Phase 2A: GitNexus 图谱提取
 
@@ -383,10 +506,10 @@ RETURN f.name, p.name, f.filePath
 
 ```bash
 # 1. 全量 AST 解析 + 模式匹配
-python scripts/graph_builder.py --repo <project_path> --output .claude/audit/graph.json --lang <detected_language>
+python scripts/graph_builder.py --repo <project_path> --output 知识图谱.json --lang <detected_language>
 
 # 2. 依赖文件解析
-python scripts/dep_parser.py --repo <project_path> --output .claude/audit/graph.json --append
+python scripts/dep_parser.py --repo <project_path> --output 知识图谱.json --append
 ```
 
 脚本内部使用：
@@ -413,14 +536,14 @@ python scripts/dep_parser.py --repo <project_path> --output .claude/audit/graph.
 | 反序列化入口（readObject/ObjectInputStream） | ❌ | ✅ semgrep 模式匹配 |
 
 ```bash
-python scripts/code_trimmer.py --graph .claude/audit/graph.json --repo <project_path> --lang <detected_language>
+python scripts/code_trimmer.py --graph 知识图谱.json --repo <project_path> --lang <detected_language>
 ```
 
 > **脚本缺失处理**：若 `scripts/code_trimmer.py` 不存在，先用 `Bash` 创建基础版本。脚本只需完成：① grep 提取注解和参数类型 ② regex 提取 DAO 中的 SQL 字符串 ③ 解析依赖文件中的版本号。不完备的提取优于跳过。
 
 ### 3.2 写入 graph.json
 
-将最终合并的图谱写入 `.claude/audit/graph.json`。
+将最终合并的图谱写入 `知识图谱.json`。
 
 ### 3.3 终端输出统计
 
@@ -436,7 +559,7 @@ python scripts/code_trimmer.py --graph .claude/audit/graph.json --repo <project_
   🗄️  数据库表:   42
   📦 依赖包:      87
 
-  📁 输出: .claude/audit/graph.json (~15.2 MB)
+  📁 输出: 知识图谱.json (~15.2 MB)
 ```
 
 ## graph.json 数据格式约定
@@ -473,6 +596,44 @@ python scripts/code_trimmer.py --graph .claude/audit/graph.json --repo <project_
 | `HAS_COLUMN` | DBTable → DBColumn |
 | `HAS_METHOD` | Class → Method |
 
+## Phase 4: 产出质量检查
+
+### 4.1 覆盖范围检查
+
+| 检查项 | 方法 | 通过条件 |
+|--------|------|----------|
+| 项目索引 | `list_repos` 中是否有目标项目 | 所有子项目均出现 |
+| Group 链接 | 多项目时是否创建了 group.yaml | `group_list` 含目标 group |
+| 知识图谱 | graph.json 文件存在且 > 100KB | 非空文件 |
+
+### 4.2 完整性检查
+
+| 检查项 | 方法 | 阈值 | 动作 |
+|--------|------|:---:|------|
+| 路由提取 | graph.json Route 节点数 vs `grep @RequestMapping` 行数 | ≥ 80% | < 80% → 警告: 路由提取不完整 |
+| 节点类型 | 是否包含 Controller/Service/DAO 节点 | 3/3 | 缺 → 警告 |
+| Git 仓库 | 所有子项目是否已 `git init` | 100% | 缺 → 引导修复 |
+
+### 4.3 提取逻辑检查
+
+| 检查项 | 异常信号 |
+|--------|----------|
+| **graph.json** | 总节点 < 500 或 总边 < 1,000（小项目除外） |
+| **路由路径** | 路径不含 `/` |
+| **group.yaml** | `missingRepos` 非空 |
+
+### 4.4 用户确认
+
+```
+✅ 初始化质量检查完成
+
+   覆盖范围: ✅ 5/5 项目已索引 | group eh-audit 已创建
+   完整性:   ✅ 4,392 节点 / 2,075 边 | Controller/Service/DAO 齐
+   提取逻辑: ✅ 1,087 路由 | 路径格式正常
+
+   → 产出: 知识图谱.json
+```
+
 ## Common Mistakes
 
 | 错误 | 正确做法 |
@@ -488,3 +649,8 @@ python scripts/code_trimmer.py --graph .claude/audit/graph.json --repo <project_
 | graph.json 节点无 `id` 字段 | 每个节点必须有 `{type}_{index}` 格式的唯一 id |
 | 覆盖已有图谱不提示 | 检测到已有 graph.json 必须询问用户 |
 | 一次 context 调用查询过多符号 | 分批调用，每批不超过 20 个符号 |
+| 多项目检测到但不创建 Group | 必须执行 Phase 1.5，否则后续 /audit-scan 无法追踪前端→后端调用链 |
+| group.yaml 中 repo name 写成本地路径 | 必须使用 `list_repos` 返回的 `name` 值 |
+| group_sync 后不检查 `missingRepos` | 若非空则 group 配置有误，需修正后重试 |
+| 仅索引部分子项目 | 所有子项目必须先 `git init` 再 `gitnexus analyze`，确保全部进入 GitNexus |
+| Group links 为空不预设认证端点 | 至少为每个 consumer 预设 `GET::/auth/authenticated` 和 `GET::/auth/info` |

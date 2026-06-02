@@ -24,7 +24,7 @@ description: Use when the user invokes /audit-diff, or says "analyze changes", "
 - "analyze changes" / "incremental audit" / "review diff security"
 - "这次改动会不会引入漏洞" / "检查变更的安全性"
 
-**前置条件：** `.claude/audit/graph.json` 必须存在，项目必须是 Git 仓库。
+**前置条件：** `知识图谱.json` 必须存在，项目必须是 Git 仓库。
 
 **When NOT to use:**
 - 首次审计 → `/audit-init` + `/audit-discover` + `/audit-scan`
@@ -54,9 +54,9 @@ description: Use when the user invokes /audit-diff, or says "analyze changes", "
 │  • routes.json: 接口增量合并 (含 params)     │
 │  • permissions.json: 权限矩阵重算           │
 │  • db-mapping.json: DB映射增量更新          │
-│  • findings/*.json: 标记 obsolete/needs_reverify│
+│  • 安全审计文件/*.json: 标记 obsolete/needs_reverify│
 │  • coverage.json: 变更路由重置为 "pending"   │
-│  → 所有 .claude/audit/ 数据文件更新为最新版本 │
+│  → 所有 安全知识库/ 数据文件更新为最新版本 │
 └────────────┬─────────────────────────────┘
              ▼
 ┌─ Step 3: 影响传播 (0 Token) ──────────────┐
@@ -77,7 +77,7 @@ description: Use when the user invokes /audit-diff, or says "analyze changes", "
 └────────────┬─────────────────────────────┘
              ▼
 ┌─ Step 6: 输出 ───────────────────────────┐
-│  • 更新 findings/ + coverage.json        │
+│  • 更新 安全审计文件/ + coverage.json        │
 │  • 生成 delta/delta-report.md            │
 └──────────────────────────────────────────┘
 ```
@@ -87,7 +87,7 @@ description: Use when the user invokes /audit-diff, or says "analyze changes", "
 ### 0.1 前置检查
 
 ```
-Read .claude/audit/graph.json  → 不存在 → 提示 /audit-init
+Read 知识图谱.json  → 不存在 → 提示 /audit-init
 Bash: git status               → 不是 Git 仓库 → 提示当前仅支持 Git 项目
 ```
 
@@ -116,7 +116,7 @@ Bash: git status               → 不是 Git 仓库 → 提示当前仅支持 G
    • 对比: HEAD~1 .. HEAD
    • 模式: full (影响分析 + 增量审计)
    • 深度: L1+L2 (直接+间接影响)
-   • 上次图谱: .claude/audit/graph.json (2026-05-31)
+   • 上次图谱: 知识图谱.json (2026-05-31)
 → 确认执行?
 ```
 
@@ -170,7 +170,7 @@ mcp__gitnexus__detect_changes(scope: "compare", base_ref: "<base>", repo: "<repo
 
 > ⚠️ **必须在 Step 3 之前完成**。图谱不更新，影响分析不准确。
 > 
-> ⚠️ **增量合并 = 旧数据 + 变更部分 → 写回原文件**。不是只生成 diff 摘要，而是真正更新 `.claude/audit/` 下的所有数据文件。
+> ⚠️ **增量合并 = 旧数据 + 变更部分 → 写回原文件**。不是只生成 diff 摘要，而是真正更新 `安全知识库/` 下的所有数据文件。
 
 ### 2.1 GitNexus 重新索引变更文件
 
@@ -185,7 +185,7 @@ npx gitnexus reindex --files <changed_files>
 
 ```bash
 python scripts/code_trimmer.py \
-  --graph .claude/audit/graph.json \
+  --graph 知识图谱.json \
   --files <changed_files_list> \
   --repo <project_path> \
   --update          # ← 关键: 原地更新 graph.json
@@ -238,14 +238,14 @@ graph.json 变更前: nodes.Route[100] = { id: "route_100", path: "GET /api/expo
 }
 ```
 
-### 2.4 增量合并 assets/ — 四个文件逐一合并
+### 2.4 增量合并 安全知识库/ — 四个文件逐一合并
 
 对 `routes.json`、`permissions.json`、`db-mapping.json`、`params.json` 各执行三类合并：
 
 ```
 合并逻辑 (伪代码):
 
-oldData = Read .claude/audit/assets/routes.json
+oldData = Read 安全知识库/接口清单.json
 diff = Step 1 返回的变更路由 (added/modified/deleted)
 
 for route in diff.added:
@@ -282,7 +282,7 @@ for route in diff.deleted:
 oldData.totalRoutes = oldData.routes.filter(r => r.status != "deleted").length
 oldData._meta = { lastSync: now, version: oldData._meta.version + 1 }
 
-Write .claude/audit/assets/routes.json  ← 覆盖写入
+Write 安全知识库/接口清单.json  ← 覆盖写入
 ```
 
 **permissions.json 合并特殊处理**：
@@ -298,7 +298,7 @@ Write .claude/audit/assets/routes.json  ← 覆盖写入
 - 接口参数变更 → 重新执行四级取值策略填充新参数的 `sampleValue`
 - 接口删除 → 对应参数条目标记 `status: "deleted"`
 
-### 2.5 增量更新 findings/ — 标记受影响的已有漏洞
+### 2.5 增量更新 安全审计文件/ — 标记受影响的已有漏洞
 
 ```
 对已有 findings 文件逐一检查:
@@ -312,7 +312,7 @@ for finding in allFindings:
         elif 变更类型 == "added":
             # 新路由不影响已有 finding
 
-Write findings/*.json  ← 覆盖写入 (status 字段更新)
+Write 安全审计文件/*.json  ← 覆盖写入 (status 字段更新)
 ```
 
 ### 2.6 增量更新 coverage.json — 重置变更路由为待审
@@ -324,18 +324,18 @@ for route in diff.added + diff.modified:
         # 修改路由 → 已有条目重置为 "pending"
         coverage.matrix[route.fullPath + "|" + type] = "pending"
 
-Write .claude/audit/coverage.json  ← 覆盖写入
+Write 安全知识库/coverage.json  ← 覆盖写入
 ```
 
 ### 2.7 新旧 Diff 摘要
 
 ```
-Read .claude/audit/delta/diff-summary.json (Step 2.3 生成的对比摘要)
+Read 安全知识库/delta/diff-summary.json (Step 2.3 生成的对比摘要)
 
 此文件是 只读快照，记录"这次变更改了什么"，供 Step 4 影响报告引用。
 与 2.3-2.6 的实际文件更新是互补关系：
   • diff-summary.json → 回答"这次改了啥"
-  • 更新后的 graph.json + assets/ + findings/ + coverage.json → 回答"现在最新状态是啥"
+  • 更新后的 graph.json + 安全知识库/ + 安全审计文件/ + coverage.json → 回答"现在最新状态是啥"
 ```
 
 ---
@@ -383,7 +383,7 @@ mcp__gitnexus__impact(
 
 Agent 聚合 Step 1-3 的结果，生成影响范围和变更摘要：
 
-**产出文件：** `.claude/audit/delta/impact.json`
+**产出文件：** `安全知识库/delta/impact.json`
 
 ```json
 {
@@ -440,7 +440,7 @@ L2 审计 (8 路由 × 2 类型 = 16 检查项):
 产出 delta 目录下的增量 findings：
 
 ```
-.claude/audit/delta/
+安全知识库/delta/
 ├── delta-sqli.json      # 增量 SQL 注入发现
 ├── delta-xss.json       # 增量 XSS 发现
 ├── delta-authz.json     # 增量越权发现
@@ -463,7 +463,7 @@ L2 审计 (8 路由 × 2 类型 = 16 检查项):
 ### 6.1 更新已有文件
 
 ```
-# 将增量 findings 合并到已有 findings/
+# 将增量 findings 合并到已有 安全审计文件/
 # 新漏洞追加，已修复打标记，去重合并
 
 # 更新覆盖率矩阵
@@ -472,7 +472,7 @@ coverage.json 中标记变更接口为 "pending" 触发重审
 
 ### 6.2 生成增量报告
 
-**产出文件：** `.claude/audit/delta/delta-report.md`
+**产出文件：** `安全知识库/delta/delta-report.md`
 
 ```markdown
 # 增量变更分析报告
@@ -547,24 +547,24 @@ L3 潜在影响 12 个接口未审计 (当前深度 L1+L2)
      db-mapping.json:    新增1条调用链
      params.json:        新增3个参数 (填充率 100%)
      coverage.json:      3 条路由重置为 "pending"
-     findings/sca.json:  标记 1 个 obsolete, 2 个 needs_reverify
-     findings/sqli.json: 标记 1 个 fixed (SQLI-001), 1 个 needs_reverify
+     安全审计文件/sca.json:  标记 1 个 obsolete, 2 个 needs_reverify
+     安全审计文件/sqli.json: 标记 1 个 fixed (SQLI-001), 1 个 needs_reverify
 
 ────────────────────────────────────────────
   📁 产出文件:
-     .claude/audit/delta/impact.json
-     .claude/audit/delta/diff-summary.json
-     .claude/audit/delta/delta-sqli.json
-     .claude/audit/delta/delta-report.md
+     安全知识库/delta/impact.json
+     安全知识库/delta/diff-summary.json
+     安全知识库/delta/delta-sqli.json
+     安全知识库/delta/delta-report.md
 
      已更新 (写回):
-     .claude/audit/graph.json            ← v3
-     .claude/audit/assets/routes.json    ← 157 routes
-     .claude/audit/assets/permissions.json
-     .claude/audit/assets/db-mapping.json
-     .claude/audit/assets/params.json
-     .claude/audit/coverage.json         ← 3 pending
-     .claude/audit/findings/sqli.json    ← status updated
+     知识图谱.json            ← v3
+     安全知识库/接口清单.json    ← 157 routes
+     安全知识库/权限矩阵.json
+     安全知识库/数据库映射.json
+     安全知识库/接口清单.json
+     安全知识库/coverage.json         ← 3 pending
+     安全审计文件/sqli.json    ← status updated
 
   💰 Token: 18,500
 ```
@@ -580,4 +580,4 @@ L3 潜在影响 12 个接口未审计 (当前深度 L1+L2)
 | 依赖版本变更不审计 | 依赖升级/新增可能引入新 CVE 或修复旧 CVE，必须记录 |
 | impact-only 模式仍启动审计 Agent | 检查 --mode 参数，impact-only 跳过 Step 5 |
 | 只输出影响不输出修复建议 | 每个新漏洞必须带 affectedRoutes + retestCommand |
-| 变更 < 5 文件仍启动全部子 Agent | 小变更主流程直接更新 assets/，节省 Token |
+| 变更 < 5 文件仍启动全部子 Agent | 小变更主流程直接更新 安全知识库/，节省 Token |

@@ -7,7 +7,7 @@ description: Use when the user invokes /audit-coverage, or asks "what's the audi
 
 ## Overview
 
-读取 `.claude/audit/coverage.json`，计算并展示当前项目的安全审计覆盖率：哪些接口已审计、哪些漏洞类型已覆盖、哪些待完成。
+读取 `安全审计文件/审计覆盖率.json`，计算并展示当前项目的安全审计覆盖率：哪些接口已审计、哪些漏洞类型已覆盖、哪些待完成。
 
 ## When to Use
 
@@ -31,7 +31,7 @@ description: Use when the user invokes /audit-coverage, or asks "what's the audi
     │
     ▼
 ┌─ Step 1: 读取 coverage.json ─────────────┐
-│  Read .claude/audit/coverage.json        │
+│  Read 安全审计文件/审计覆盖率.json        │
 │  ├─ 存在 → 解析 → Step 2                 │
 │  └─ 不存在 → 提示先执行 /audit-scan       │
 └────────────┬─────────────────────────────┘
@@ -44,13 +44,20 @@ description: Use when the user invokes /audit-coverage, or asks "what's the audi
              ▼
 ┌─ Step 3: 终端输出 ───────────────────────┐
 │  覆盖率矩阵 + 未覆盖清单 + 统计摘要       │
+└────────────┬─────────────────────────────┘
+             ▼
+┌─ Step 4: 未覆盖检测 + 补充扫描提示 ───────┐
+│  • 检测覆盖率 < 80% 的漏洞类型            │
+│  • 自动 AskUserQuestion 提示是否补审     │
+│  • 用户确认 → 调用 /audit-scan --type     │
+│  • 用户跳过 → 记录建议供后续跟进          │
 └──────────────────────────────────────────┘
 ```
 
 ## Step 1: 读取 coverage.json
 
 ```
-Read .claude/audit/coverage.json
+Read 安全审计文件/审计覆盖率.json
 ```
 
 若文件不存在：
@@ -176,6 +183,84 @@ Read .claude/audit/coverage.json
 └─────────────────────────────────────────┘
 ```
 
+## Step 4: 未覆盖自动检测 + 补充扫描提示
+
+> **这是自动执行的步骤**：覆盖率报告展示完毕后，必须自动检测覆盖率 < 80% 的漏洞类型，并主动询问用户是否补充扫描。
+
+### 4.1 覆盖率阈值
+
+| 阈值 | 状态 | 动作 |
+|------|:---:|------|
+| ≥ 80% | ✅ 充分覆盖 | 无需操作 |
+| 40% – 79% | ⚠️ 部分覆盖 | 提示用户补审 |
+| < 40% | 🔴 严重不足 | 强烈建议立即补审 |
+
+### 4.2 自动检测逻辑
+
+展示覆盖率报告后，立即执行以下检测：
+
+```
+对每种漏洞类型:
+  if coverage_pct < 80%:
+    uncovered_types.append({
+      type: "<类型>",
+      pct: <覆盖率>,
+      pending: <待审数量>,
+      severity: <pct < 40% ? 'critical' : 'warning'>
+    })
+
+if uncovered_types 非空:
+  调用 AskUserQuestion 提示用户
+```
+
+### 4.3 提示模板
+
+```
+┌─────────────────────────────────────────┐
+│ 检测到未充分覆盖的漏洞类型                │
+│                                          │
+│ ⚠️ XSS: 46% (587项待审)                  │
+│ 🔴 SSRF/命令注入: 27% (269项待审)         │
+│                                          │
+│ 是否需要补充扫描?                         │
+│                                          │
+│ ○ 是，扫描所有未覆盖类型 (Recommended)    │
+│ ○ 仅扫描覆盖率 < 40% 的类型 (SSRF)        │
+│ ○ 手动指定扫描类型                        │
+│ ○ 暂不补充，记录待后续跟进                │
+└─────────────────────────────────────────┘
+```
+
+### 4.4 用户确认后执行
+
+根据用户选择，自动调用 audit-scan：
+
+| 用户选择 | 执行动作 |
+|----------|----------|
+| 扫描所有未覆盖 | `Skill("audit-scan", "--type xss --type ssrf")` |
+| 仅 < 40% 的类型 | `Skill("audit-scan", "--type ssrf")` |
+| 手动指定 | 弹出二级选项让用户勾选具体类型 |
+| 暂不补充 | 记录到 `coverage.json` 的 `skipped` 字段，输出建议: "可稍后执行 /audit-scan --type xss --type ssrf 补审" |
+
+### 4.5 skipped 记录
+
+若用户选择暂不补充，写入 `coverage.json`：
+
+```json
+{
+  "skipped": {
+    "xss": {"pct": 46, "pending": 587, "reason": "user_deferred", "timestamp": "..."},
+    "ssrf": {"pct": 27, "pending": 269, "reason": "user_deferred", "timestamp": "..."}
+  },
+  "suggested_commands": [
+    "/audit-scan --type xss",
+    "/audit-scan --type ssrf"
+  ]
+}
+```
+
+> 下次执行 `/audit-coverage` 时，若 `skipped` 中有记录，优先提示用户之前跳过的类型。
+
 ## Common Mistakes
 
 | 错误 | 正确做法 |
@@ -184,3 +269,7 @@ Read .claude/audit/coverage.json
 | n/a 项计入覆盖率分母 | n/a 表示该接口不适用此漏洞类型，排除在计算外 |
 | 只输出数字不给出建议 | 必须按严重度排序未覆盖项并给出操作建议 |
 | 忽略 findings_count | 同时展示已发现漏洞数量，让用户了解审计深度 |
+| **展示覆盖率后不检测未覆盖类型** | **必须自动检测 < 80% 的类型并 AskUserQuestion 提示补充扫描** |
+| **用户跳过补审不记录** | **必须在 coverage.json skipped 字段记录跳过原因和时间** |
+| **下次 coverage 检查忽略之前的 skipped** | **skipped 中有记录时优先提示用户** |
+| **补审提示不提供差异化选项** | **按覆盖率严重度 (🔴<40% / ⚠️40-79%) 提供分级推荐** |

@@ -1,479 +1,288 @@
 ---
 name: audit-export
-description: Use when the user invokes /audit-export, or says "export audit results", "generate report", "导出审计结果", "生成报告", "export to Burp", "export Postman collection", "generate OpenAPI spec", "导出 Burp", "导出 Postman", "生成 Swagger", "权限矩阵报告", "SCA 报告", "综合审计报告". Triggered after /audit-scan to convert findings into various deliverable formats.
+description: Use when the user invokes /audit-export, or says "export audit results", "generate report", "导出审计结果", "生成报告", "导出漏洞接口", "vulnerability report". Triggered after /audit-scan to export consolidated vulnerability report + affected routes JSON + vulnerable request messages.
 ---
 
 # /audit-export — 结果导出
 
 ## Overview
 
-读取审计全流程产出（graph.json + assets/ + findings/ + coverage.json），按用户选择的格式导出：Burp Suite 可导入包、Postman Collection、OpenAPI 3.0 规范、权限矩阵 HTML、SCA 报告、综合审计报告。
+读取审计产出（findings/ + api-inventory.md），导出三份文件：
+1. **漏洞整合报告** (综合审计报告.md) — 综合审计报告，含漏洞详情、受影响接口、修复优先级
+2. **受影响接口清单** (受影响接口清单.json) — JSON 格式，漏洞报告中所有受影响接口的结构化数据
+3. **漏洞接口请求报文** (漏洞接口请求报文.md) — 仅导出有漏洞的接口的 Burp HTTP 请求报文
 
 ## When to Use
 
 **命令触发：**
-- `/audit-export` — 导出全部 6 种格式
-- `/audit-export --format burp,postman` — 仅指定格式
-- `/audit-export --format report --output ./reports/` — 自定义输出目录
+- `/audit-export`
 
 **自然语言触发：**
-- "导出审计结果" / "生成报告" / "导出 Burp Suite"
-- "export audit results" / "generate report" / "export to Postman"
-- "生成 Swagger 文档" / "SCA 报告" / "综合审计报告" / "权限矩阵"
-- "导出渗透测试包" / "generate Burp issues"
+- "导出审计结果" / "生成报告" / "导出漏洞接口"
+- "export audit results" / "generate vulnerability report"
 
-**前置条件：** `.claude/audit/findings/` 目录必须存在（至少有一个 findings 文件）。
+**前置条件：** `安全审计文件/` 目录必须存在 + `安全知识库/全量API接口清单.md` 必须存在。
 
 **When NOT to use:**
 - 审计尚未执行 → `/audit-scan`
 - 图谱未初始化 → `/audit-init`
+- 资产未发现 → `/audit-discover`
 
 ## Execution Flow
 
 ```
-/audit-export [--format <formats>] [--output <dir>]
+/audit-export
     │
     ▼
-┌─ Phase 0: 信息收集 ───────────────────────┐
-│  • 检查 findings/ 是否存在                │
-│  • 解析 --format / --output               │
-│  • 缺口 → AskUserQuestion                │
+┌─ Phase 0: 前置检查 ───────────────────────┐
+│  • 检查 findings/ 是否存在                 │
+│  • 检查 审计测试导出文件/api-inventory.md 是否存在   │
+│  • 缺失 → 提示先执行对应 Skill             │
 └────────────┬─────────────────────────────┘
              ▼
-┌─ Phase 1: 读取全部输入 ───────────────────┐
-│  • graph.json + assets/ + findings/       │
-│  • coverage.json                          │
+┌─ Phase 1: 读取输入 ───────────────────────┐
+│  • 读取所有 安全审计文件/*.md                │
+│  • 读取 coverage.json                      │
+│  • 读取 审计测试导出文件/api-inventory.md (仅用于    │
+│    查找受影响接口的请求报文)                │
 └────────────┬─────────────────────────────┘
              ▼
-┌─ Phase 2: 并行格式转换 ────────────────────┐
-│  按 --format 启动对应 Agent/脚本           │
-│  Burp / Postman / Swagger / Matrix /       │
-│  SCA Report / Audit Report                │
+┌─ Phase 2: 生成三份产出 ───────────────────┐
+│  ① 综合审计报告.md          综合审计报告       │
+│  ② 受影响接口清单.json       受影响接口(JSON)   │
+│  ③ 漏洞接口请求报文.md       漏洞接口请求报文   │
 └────────────┬─────────────────────────────┘
              ▼
-┌─ Phase 3: 输出 ────────────────────────────┐
-│  写入 output/ 目录                        │
+┌─ Phase 3: 输出 ───────────────────────────┐
+│  写入 审计测试导出文件/ 目录                        │
 │  终端输出文件清单                          │
 └──────────────────────────────────────────┘
 ```
 
-## Phase 0: 信息收集
+## Phase 0: 前置检查
 
-### 0.1 前置检查
-
-```
-Read .claude/audit/findings/  → 目录为空或不存在 → 提示先执行 /audit-scan
-```
-
-### 0.2 解析已知信息
-
-- `--format <burp|postman|swagger|matrix|sca-report|audit-report>`：导出格式，默认 all
-- `--output <dir>`：输出目录，默认 `.claude/audit/output/`
-
-### 0.3 缺口提问
-
-| 缺口 | 问题 | 选项 |
-|------|------|------|
-| 未指定 --format | 导出格式？ | ① 全部6种 all (Recommended) ② Burp Suite ③ Postman ④ Swagger/OpenAPI ⑤ 权限矩阵HTML ⑥ SCA报告 ⑦ 综合审计报告 **(多选)** |
-| 未指定 --output | 输出目录？ | ① .claude/audit/output/ (Recommended) ② 自定义路径 |
-
-### 0.4 回显确认
+### 0.1 检查 findings
 
 ```
-✅ 导出配置确认:
-   • 导出格式: Burp Suite + Postman + Swagger + 权限矩阵 + SCA报告 + 综合报告
-   • 输出目录: .claude/audit/output/
-   • 数据来源: 156 条路由, 45 个漏洞, 6 类审计
-→ 确认执行?
+Read 安全审计文件/  → 为空或不存在 → 提示先执行 /audit-scan
 ```
 
-## Phase 1: 读取全部输入
+### 0.2 检查 api-inventory.md
+
+```
+Read 安全知识库/全量API接口清单.md  → 不存在 → 提示先执行 /audit-discover
+```
+
+## Phase 1: 读取输入
 
 ```bash
-# 读取所有审计数据
-Read .claude/audit/graph.json
-Read .claude/audit/assets/routes.json
-Read .claude/audit/assets/permissions.json
-Read .claude/audit/assets/db-mapping.json
-Read .claude/audit/assets/params.json
-Read .claude/audit/findings/sca.json
-Read .claude/audit/findings/sqli.json
-Read .claude/audit/findings/xss.json
-Read .claude/audit/findings/deser.json
-Read .claude/audit/findings/ssrf.json
-Read .claude/audit/findings/authz.json
-Read .claude/audit/coverage.json
+# 读取所有 findings
+cat 安全审计文件/SCA组件漏洞报告.md
+cat 安全审计文件/SQL注入审计报告.md
+cat 安全审计文件/XSS审计报告.md
+cat 安全审计文件/反序列化加密审计报告.md
+cat 安全审计文件/SSRF命令注入审计报告.md
+cat 安全审计文件/越权审计报告.md
+
+# 读取覆盖率
+cat 安全审计文件/审计覆盖率.json
 ```
 
-## Phase 2: 并行格式转换
+## Phase 2: 生成三份产出
 
-按用户选择的格式，**并行启动对应的 Agent 或 Bash 脚本**。
+### 产出 ①: 漏洞整合报告 (综合审计报告.md)
 
-### 格式 → 转换方式映射
+**生成方式**: Python 脚本 (结构部分) + Agent (文字描述部分)
 
-| 格式 | 转换方式 | 说明 |
-|------|:--------:|------|
-| Burp Suite | Python 脚本 + Agent | 站点地图+请求报文由脚本生成，Issues 描述由 Agent 编写 |
-| Postman | Python 脚本 | Collection JSON 纯结构转换，脚本直接生成 |
-| Swagger | Python 脚本 | OpenAPI 3.0 纯结构转换，脚本直接生成 |
-| 权限矩阵 | Agent | HTML 表格 + 交互式筛选，Agent 编写 |
-| SCA 报告 | Agent | Markdown 报告，Agent 编写 |
-| 综合报告 | Agent | Markdown 报告，Agent 编写 |
-
-> Python 脚本直接通过 Bash 执行，不消耗 Token。Agent 仅用于需要文字描述的报告生成。
-
----
-
-### 格式 1: Burp Suite 可导入包
-
-```
-生成方式: Python 脚本 (站点地图+请求) + Agent (Issues 描述)
-
-产出目录: .claude/audit/output/burp/
-  ├── sitemap.json             # 站点地图 (可直接 Import)
-  ├── requests/                 # 每个接口一个 .req 文件
-  │   ├── GET_myapp_api_user_list.req
-  │   ├── POST_myapp_api_device_import.req
-  │   └── ...
-  ├── payloads/                 # Payload 字典 (按漏洞类型)
-  │   ├── sqli_payloads.txt     # SQL 注入 Payload 列表
-  │   ├── xss_payloads.txt      # XSS Payload 列表
-  │   └── ssrf_payloads.txt     # SSRF Payload 列表
-  └── issues.xml               # Burp Issues (可导入 Scanner Results)
-```
-
-**issues.xml 内容**（Agent 生成）：
-
-每个 finding 映射为一个 Burp Issue：
-```xml
-<issue>
-  <type>SQL Injection</type>
-  <name>ORDER BY 注入 - GET /myapp/api/user/list</name>
-  <severity>High</severity>
-  <confidence>Certain</confidence>
-  <host>http://<host></host>
-  <path>/myapp/api/user/list</path>
-  <request><![CDATA[GET /myapp/api/user/list?sortColumn=id HTTP/1.1...]]></request>
-  <remediation>将 sortColumn 改为白名单校验...</remediation>
-</issue>
-```
-
-**Bash 命令**（站点地图 + 请求报文生成）：
-```bash
-python scripts/export_burp.py \
-  --routes .claude/audit/assets/routes.json \
-  --params .claude/audit/assets/params.json \
-  --findings .claude/audit/findings/ \
-  --output .claude/audit/output/burp/
-```
-
----
-
-### 格式 2: Postman Collection
-
-```
-生成方式: Python 脚本 (纯结构转换，Token=0)
-
-产出文件: .claude/audit/output/postman.json
-```
-
-**Collection 结构**：
-
-```json
-{
-  "info": {
-    "name": "myapp API Security Audit",
-    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-  },
-  "variable": [
-    { "key": "baseUrl", "value": "http://<host>" },
-    { "key": "token", "value": "<your_token>" }
-  ],
-  "item": [
-    {
-      "name": "user",
-      "item": [
-        {
-          "name": "GET 用户列表 (SQL注入风险: ORDER BY)",
-          "request": {
-            "method": "GET",
-            "url": { "raw": "{{baseUrl}}/myapp/api/user/list?sortColumn=id&page=1", ... },
-            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }]
-          }
-        },
-        ...
-      ]
-    }
-  ],
-  "event": [
-    {
-      "listen": "prerequest",
-      "script": {
-        "exec": [
-          "// 自动设置认证 Token",
-          "pm.request.headers.add({ key: 'Authorization', value: 'Bearer ' + pm.variables.get('token') })"
-        ]
-      }
-    }
-  ]
-}
-```
-
-**按服务分组**，**漏洞标记**（高风险接口用 🚨 标注），**参数已预填 sampleValue**。
-
-**Bash 命令**：
-```bash
-python scripts/export_postman.py \
-  --routes .claude/audit/assets/routes.json \
-  --params .claude/audit/assets/params.json \
-  --findings .claude/audit/findings/ \
-  --output .claude/audit/output/postman.json
-```
-
----
-
-### 格式 3: Swagger / OpenAPI 3.0
-
-```
-生成方式: Python 脚本 (纯结构转换，Token=0)
-
-产出文件: .claude/audit/output/openapi.yaml
-```
-
-**OpenAPI 3.0 结构**：
-
-```yaml
-openapi: 3.0.3
-info:
-  title: myapp API
-  version: "1.0"
-  description: "自动生成 (审计时间: 2026-05-31)"
-servers:
-  - url: http://<host>/myapp
-paths:
-  /api/user/list:
-    get:
-      summary: 用户列表
-      operationId: UserController.list
-      parameters:
-        - name: sortColumn
-          in: query
-          schema: { type: string }
-          example: "id"
-        - name: page
-          in: query
-          schema: { type: integer }
-          example: 1
-      responses:
-        '200':
-          description: OK
-          content: { application/json: { schema: { $ref: '#/components/schemas/UserListResponse' } } }
-      security: [{ ShiroAuth: [] }]
-components:
-  schemas:
-    UserListResponse:
-      type: object
-      properties:
-        code: { type: integer }
-        data: { $ref: '#/components/schemas/UserVO' }
-  securitySchemes:
-    ShiroAuth:
-      type: apiKey
-      in: header
-      name: Authorization
-```
-
-**Bash 命令**：
-```bash
-python scripts/export_openapi.py \
-  --routes .claude/audit/assets/routes.json \
-  --output .claude/audit/output/openapi.yaml
-```
-
----
-
-### 格式 4: 权限矩阵 HTML
-
-```
-生成方式: Agent (HTML 模板渲染，Token ~3000)
-
-产出文件: .claude/audit/output/matrix.html
-```
-
-**HTML 内容**（Agent 生成）：
-
-- 横轴：角色 (admin / operator / user / anonymous)
-- 纵轴：接口（按模块分组，带 fullPath）
-- 单元格：权限标记（✅允许 / ❌禁止 / ⚠️缺失 / 🔴漏洞）
-- 交互：按角色/模块筛选、点击接口展开详情（漏洞描述+复测命令）
-- 颜色：绿色=安全 / 红色=越权漏洞 / 黄色=未审计 / 灰色=不适用
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│                         权限访问矩阵                           │
-├────────────────────────┬─────────┬──────────┬───────┬─────────┤
-│ 接口                    │ admin   │ operator │ user  │ anon    │
-├────────────────────────┼─────────┼──────────┼───────┼─────────┤
-│ GET  /myapp/api/user/*  │ ✅      │ ✅       │ ✅    │ ❌      │
-│ POST /myapp/api/user/*  │ ✅      │ ❌       │ ❌    │ ❌      │
-│ POST /myapp/admin/conf  │ ✅      │ 🔴越权   │ 🔴越权│ ❌      │
-│ GET  /myapp/api/health  │ ✅      │ ✅       │ ✅    │ ✅      │
-└────────────────────────┴─────────┴──────────┴───────┴─────────┘
-```
-
----
-
-### 格式 5: SCA 组件漏洞报告
-
-```
-生成方式: Agent (Markdown 报告，Token ~3000)
-
-产出文件: .claude/audit/output/sca-report.md
-```
-
-**报告结构**（Agent 编写）：
-
-```markdown
-# SCA 组件漏洞分析报告
-
-## 概览
-- 扫描依赖: 87
-- 漏洞依赖: 5
-- CVE 总数: 12 (可达 8, 不可达 4)
-- 按严重度: CRITICAL 3 / HIGH 5 / MEDIUM 4
-
-## CRITICAL 漏洞
-
-### CVE-2024-22262 (CVSS 8.1) — spring-web 5.3.30
-- **受影响接口**: GET /myapp/api/redirect
-- **调用链**: RedirectController.redirect() → UriComponentsBuilder.fromUriString()
-- **可达性**: ✅ 可达 (用户输入 URL 参数传入受影响方法)
-- **修复**: 升级 spring-web 至 5.3.32+
-- **复测命令**: `curl -X GET 'http://<host>/myapp/api/redirect?url=...' -H 'Authorization: Bearer <token>'`
-
-### CVE-2024-XXXXX (CVSS 9.8) — fastjson 1.2.68
-- **受影响接口**: POST /myapp/api/device/import
-- **调用链**: DeviceController.importData() → JSON.parseObject(..., Feature.SupportAutoType)
-- **可达性**: ✅ 可达 (请求体直接传入 Fastjson)
-- **修复**: 升级 Fastjson 至 1.2.83+ 或关闭 autoType
-- **复测命令**: `curl -X POST 'http://<host>/myapp/api/device/import' -d '{"@type":"..."}'`
-
-## MEDIUM 漏洞
-...（不可达漏洞列表，建议持续监控）
-
-## 修复优先级建议
-1. [CRITICAL] Fastjson 反序列化 — 1 个接口受影响，直接 RCE
-2. [CRITICAL] spring-web CVE-2024-22262 — 1 个接口受影响，SSRF
-3. [HIGH] ...
-```
-
----
-
-### 格式 6: 综合审计报告
-
-```
-生成方式: Agent (Markdown 报告，Token ~8000)
-
-产出文件: .claude/audit/output/audit-report.md
-```
-
-**报告结构**（Agent 编写）：
+**报告结构**:
 
 ```markdown
 # 安全审计报告
 
 ## 1. 概述
-- 审计时间: 2026-05-31
-- 项目: myapp + myapp-web
-- 审计范围: 156 条路由, 42 张表, 87 个依赖
+- 审计时间 / 项目 / 范围
 
 ## 2. 漏洞统计
-| 类型 | CRITICAL | HIGH | MEDIUM | LOW | 合计 |
-|------|:---:|:---:|:---:|:---:|:---:|
-| SCA | 3 | 5 | 4 | 0 | 12 |
-| SQL注入 | 3 | 3 | 2 | 0 | 8 |
-| XSS | 0 | 4 | 7 | 0 | 11 |
-| 反序列化 | 2 | 1 | 0 | 0 | 3 |
-| SSRF/命令注入 | 1 | 3 | 2 | 0 | 6 |
-| 越权 | 3 | 8 | 4 | 0 | 15 |
-| **合计** | **12** | **24** | **19** | **0** | **55** |
+按类别×严重度的统计表
 
-## 3. 资产概况
-- 服务: 3 (myapp-api / myapp-admin / myapp-public)
-- 认证覆盖率: 82%
-- 未保护敏感接口: 2
+## 3. CRITICAL 漏洞详情
+每个 CRITICAL 的: 描述 / 漏洞原因 / 受影响接口 / 复现步骤 / 修复建议
 
-## 4. CRITICAL 漏洞详情
-[每个 CRITICAL finding 的完整描述 + affectedRoutes + retestCommand]
+## 4. HIGH 漏洞详情
+(同上格式)
 
-## 5. 越权风险
-[权限矩阵摘要 + IDOR/垂直/未授权 分布]
+## 5. MEDIUM / LOW 摘要
+(简要列表)
 
-## 6. 覆盖率
-[coverage.json 可视化]
+## 6. 修复优先级
+P0-P3 优先级排序
 
-## 7. 修复优先级
-[按风险排序的修复计划，含复测命令]
-
-## 8. 附录
-- 审计方法: GitNexus 图谱 + tree-sitter 词法补充
-- 审计限制: Token 预算 20 万, 未覆盖 6 条 (受预算限制)
+## 7. 附录
+审计方法 / 限制 / 产出文件索引
 ```
+
+**每个漏洞必须包含**:
+- 受影响接口表格 (方法 + 完整路径 + Handler + 影响类型)
+- 漏洞原因 (代码层面解释)
+- 修复建议 (含代码示例)
+
+---
+
+### 产出 ②: 受影响接口清单 (受影响接口清单.json)
+
+**生成方式**: Python 脚本 — 从 findings 中提取所有 affectedRoutes，去重合并。
+
+**格式**:
+
+```json
+{
+  "affectedRoutes": [
+    {
+      "route": "POST /api/admin/{groupId}/user/{groupUserId}/delete",
+      "method": "POST",
+      "fullPath": "/api/admin/{groupId}/user/{groupUserId}/delete",
+      "handler": "GroupController.delete()",
+      "module": "admin",
+      "findings": [
+        {"id": "AUTHZ-001", "severity": "CRITICAL", "category": "authz", "impact": "direct"},
+        {"id": "DESER-001", "severity": "CRITICAL", "category": "deser", "impact": "direct"}
+      ]
+    },
+    {
+      "route": "GET /api/admin/info",
+      "method": "GET",
+      "fullPath": "/api/admin/info",
+      "handler": "AuthController.info()",
+      "module": "admin",
+      "findings": [
+        {"id": "DESER-002", "severity": "HIGH", "category": "deser", "impact": "direct"}
+      ]
+    }
+  ],
+  "summary": {
+    "totalAffectedRoutes": 25,
+    "bySeverity": {"CRITICAL": 8, "HIGH": 12, "MEDIUM": 5},
+    "byCategory": {"authz": 10, "deser": 6, "ssrf": 4, "sca": 3, "xss": 2}
+  }
+}
+```
+
+**每条接口记录包含**:
+- `route`: 方法 + 完整路径
+- `fullPath`: 完整路径 (basePath + relPath)
+- `method`: HTTP 方法
+- `handler`: Controller 类名
+- `module`: 所属服务模块
+- `findings`: 关联的漏洞列表 (ID + 严重度 + 类别 + 影响类型)
+
+---
+
+### 产出 ③: 漏洞接口请求报文 (漏洞接口请求报文.md)
+
+**生成方式**: Python 脚本 `script/gen_vuln_requests.py`
+
+```bash
+python script/gen_vuln_requests.py
+```
+
+**查找逻辑**:
+读取 `审计测试导出文件/受影响接口清单.json` → 在 `安全知识库/全量API接口清单.md` 中正则匹配对应接口 → 提取 ```http 代码块 → 按严重度分组输出
+
+**格式** — 按漏洞严重度分组:
+
+```markdown
+# 漏洞接口请求报文
+
+> 来源: 安全知识库/全量API接口清单.md
+> 仅包含审计发现的漏洞接口
+
+## 🔴 CRITICAL (8条)
+
+### AUTHZ-001: roleId=1 硬编码绕过 — POST /api/admin/{groupId}/user/{groupUserId}/delete
+
+```http
+POST /api/admin/{groupId}/user/{groupUserId}/delete HTTP/1.1
+Host: <host>:8091
+Content-Type: application/json
+Authorization: Bearer <token>
+Content-Length: 16
+
+{"id": 1001}
+```
+
+### DESER-001: AES密钥硬编码 — POST /api/admin/{groupId}/user/{groupUserId}/delete
+
+(同上 — 同一接口受多个漏洞影响时列出漏洞ID但不重复报文)
+
+---
+
+## 🟠 HIGH (12条)
+...
+```
+
+**去重规则**: 同一接口受多个漏洞影响时，报文只出现一次，标题列出所有关联漏洞 ID。
 
 ---
 
 ## Phase 3: 输出
 
-### 3.1 写入文件
-
-所有格式转换完成后，文件写入 `.claude/audit/output/`：
+### 最终目录
 
 ```
-.claude/audit/output/
-├── burp/
-│   ├── sitemap.json
-│   ├── requests/          # 每个接口一个 .req
-│   ├── payloads/           # Payload 字典
-│   └── issues.xml          # Burp Issues
-├── postman.json            # Postman Collection
-├── openapi.yaml            # Swagger/OpenAPI 3.0
-├── matrix.html             # 权限矩阵 (交互式)
-├── sca-report.md           # SCA 报告
-└── audit-report.md         # 综合审计报告
+审计测试导出文件/
+├── 综合审计报告.md           (综合审计报告)
+├── 受影响接口清单.json        (受影响接口清单, JSON)
+└── 漏洞接口请求报文.md        (漏洞接口请求报文, Burp HTTP 格式)
 ```
 
-### 3.2 终端输出
+> 注意: 全量接口清单等由 `/audit-discover` 产出，位于 `安全知识库/`。各漏洞报告由 `/audit-scan` 产出，位于 `安全审计文件/`。
+
+### 终端输出
 
 ```
 ✅ 导出完成
 
-────────────────────────────────────────────
-  📁 产出文件
-────────────────────────────────────────────
-  .claude/audit/output/burp/           (~2.8 MB)
-    ├── sitemap.json                   (156 条路由)
-    ├── requests/156.req               
-    ├── payloads/sqli|xss|ssrf.txt     
-    └── issues.xml                     (45 个 Issue)
+  综合审计报告:     审计测试导出文件/综合审计报告.md
+  受影响接口清单:    审计测试导出文件/受影响接口清单.json
+  漏洞接口请求报文:  审计测试导出文件/漏洞接口请求报文.md  (15条 Burp HTTP 请求)
 
-  .claude/audit/output/postman.json    (~350 KB)
-    └── 3 个 Folder, 156 条 Request, 变量已配置
+  → 替换 <host> 和 <token> 后可复制到 Burp Repeater 使用
+```
 
-  .claude/audit/output/openapi.yaml    (~280 KB)
-    └── 156 条 Path, schema 自动推导
+  → 替换 <host> 和 <token> 后可复制到 Burp Repeater 直接使用
+```
 
-  .claude/audit/output/matrix.html     (~120 KB)
-    └── 4 角色 × 156 接口, 交互式筛选
+## Phase 4: 产出质量检查
 
-  .claude/audit/output/sca-report.md   (~45 KB)
-    └── 12 个 CVE, 8 个可达
+### 4.1 覆盖范围检查
 
-  .claude/audit/output/audit-report.md (~180 KB)
-    └── 7 章节, 55 个漏洞完整报告
+| 检查项 | 方法 | 通过条件 |
+|--------|------|----------|
+| 受影响接口 | affected-routes.json 条目数 vs findings 总数 | > 0 |
+| 报告完整性 | 综合审计报告是否包含所有 6 类漏洞 | 6/6 章节 |
+| 请求报文 | vuln-requests.md 是否覆盖所有 affected routes | 100% |
 
-────────────────────────────────────────────
-  💰 Token 消耗: 14,200 / 200,000 (7%)
-────────────────────────────────────────────
+### 4.2 完整性检查
+
+| 检查项 | 方法 | 阈值 |
+|--------|------|:---:|
+| 漏报检查 | affected-routes.json 中的路由数 ≥ findings 中的受影响路由数 | ≥ 90% |
+| 去重检查 | vuln-requests.md 中同一 fullPath+method 是否重复 | 0 重复 |
+
+### 4.3 提取逻辑检查
+
+| 检查项 | 异常信号 |
+|--------|----------|
+| **综合报告** | 修复优先级中缺失 P0/P1 项 |
+| **接口 JSON** | 路由的 fullPath 不以 `/api/` 或服务前缀开头 |
+| **请求报文** | `<host>` 或 `<token>` 未被替换说明/缺少 Content-Length |
+
+### 4.4 用户确认
+
+```
+✅ 导出质量检查完成
+
+   → 产出已写入 审计测试导出文件/
 ```
 
 ## Common Mistakes
@@ -481,9 +290,9 @@ python scripts/export_openapi.py \
 | 错误 | 正确做法 |
 |------|----------|
 | findings/ 为空仍导出 | 先检查 findings 文件存在，空则提示 /audit-scan |
-| 所有格式都用 Agent 生成 | Postman/Swagger/Burp 站点地图用 Python 脚本，零 Token |
-| Postman 请求不带参数示例值 | 从 params.json 读取 sampleValue 预填到 Postman Request |
-| Swagger 缺少 security 定义 | 从 routes.json 的 auth 字段生成 securitySchemes |
-| Burp Issues 不含复测 Payload | 从 findings 的 affectedRoutes.params 提取 sampleValue 构造请求 |
-| 综合报告只列漏洞不给修复优先级 | 必须按风险排序 + 标注 affectedRoutes 数量 + 复测命令 |
-| 权限矩阵不标注越权漏洞 | 和 findings/authz.json 交叉对比，红色标注受影响的单元格 |
+| api-inventory.md 不存在仍导出 | 提示先执行 /audit-discover 生成全量接口清单 |
+| 导出全量接口 (非漏洞) | export 只导出有漏洞的接口，全量接口由 audit-discover 的 api-inventory.md 提供 |
+| 受影响接口清单.json 不含漏洞关联 | 每条路由必须列出关联的 finding ID、严重度、影响类型 |
+| 漏洞接口请求报文.md 重复输出同一接口 | 去重: 同一 fullPath+method 的报文只输出一次，标题合并所有关联漏洞 ID |
+| 导出 Postman/Swagger/Burp包等格式 | 已废弃。仅导出上述三份文件 |
+| 报告不按严重度分组 | 漏洞接口请求报文.md 必须按 CRITICAL → HIGH → MEDIUM 排序 |
